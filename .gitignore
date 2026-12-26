@@ -1,0 +1,14 @@
+﻿node_modules/
+dist/
+.next/
+.data/
+uploads/
+pgdata/
+coverage/
+
+.env
+.env.*
+!.env.example
+
+*.dump
+*.backup
