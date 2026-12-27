@@ -240,21 +240,26 @@ export class ServicesService {
     );
     if (cur.rowCount === 0) throw new ApiDomainError('NOT_FOUND', 'Input product not found', HttpStatus.NOT_FOUND);
     const row = cur.rows[0];
-    if (row.supplier_user_id !== user.id && !isSuperAdminUser(user)) {
+    if (row.supplier_user_id !== user.id && !isSuperAdminUser(user) && !hasEffectiveRole(user, 'ADMIN')) {
       throw new ApiDomainError('FORBIDDEN', 'Only product owner can update this input product', HttpStatus.FORBIDDEN);
     }
-    const patch = (input || {}) as Partial<{
-      name: string;
-      category: string;
-      unit: string;
-      description: string;
-      price: number;
-      stockQuantity: number;
-      isActive: boolean;
-      status: string;
-      imageUrl: string | null;
-      imageUrls: string[];
-    }>;
+    const UpdateInputSchema = z.object({
+      name: z.string().trim().min(2).max(160).optional(),
+      category: z.string().trim().min(2).max(60).optional(),
+      unit: z.string().trim().min(1).max(32).optional(),
+      description: z.string().trim().max(2000).optional(),
+      price: z.coerce.number().positive().optional(),
+      stockQuantity: z.coerce.number().min(0).optional(),
+      isActive: z.boolean().optional(),
+      status: z.enum(['PUBLISHED', 'ACTIVE', 'PAUSED', 'ARCHIVED']).optional(),
+      imageUrl: z.string().max(1000).nullable().optional(),
+      imageUrls: z.array(z.string().max(1000)).max(8).optional(),
+    });
+    const parsedPatch = UpdateInputSchema.safeParse(input || {});
+    if (!parsedPatch.success) {
+      throw new ApiDomainError('VALIDATION_ERROR', 'Invalid input product update fields', HttpStatus.BAD_REQUEST);
+    }
+    const patch = parsedPatch.data;
     const nextStatus = patch.status || (patch.isActive === false ? 'ARCHIVED' : row.status || 'PUBLISHED');
     const nextActive = patch.status ? ['PUBLISHED', 'ACTIVE'].includes(patch.status) : (patch.isActive !== undefined ? Boolean(patch.isActive) : row.is_active);
     const updated = await this.db.query(
@@ -1240,6 +1245,9 @@ export class ServicesService {
   }
 
   async markNotificationRead(userId: string, notificationId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(notificationId)) {
+      throw new ApiDomainError('NOT_FOUND', 'Notification not found', HttpStatus.NOT_FOUND);
+    }
     const res = await this.db.query<{ id: string }>(
       `UPDATE notifications SET is_read = TRUE WHERE id = $1 AND user_id = $2 RETURNING id`,
       [notificationId, userId],
@@ -1260,6 +1268,9 @@ export class ServicesService {
   }
 
   async deleteNotification(userId: string, notificationId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(notificationId)) {
+      throw new ApiDomainError('NOT_FOUND', 'Notification not found', HttpStatus.NOT_FOUND);
+    }
     const res = await this.db.query<{ id: string }>(
       `DELETE FROM notifications WHERE id = $1 AND user_id = $2 RETURNING id`,
       [notificationId, userId],

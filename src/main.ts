@@ -36,7 +36,10 @@ async function bootstrap() {
     const origin = req.headers.origin;
     const hasCookieAuth = Boolean(req.cookies?.access_token || req.cookies?.refresh_token);
     const hasBearer = Boolean(req.headers.authorization?.startsWith('Bearer '));
-    if (isMutation && origin && hasCookieAuth && !hasBearer && !allowedOrigins.includes(origin)) {
+    const isTunnelOrigin =
+      process.env.NODE_ENV !== 'production' &&
+      Boolean(origin && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i.test(origin));
+    if (isMutation && origin && hasCookieAuth && !hasBearer && !allowedOrigins.includes(origin) && !isTunnelOrigin) {
       return res.status(403).json({
         success: false,
         error: { code: 'CSRF_ORIGIN_FORBIDDEN', message: 'Untrusted request origin' },

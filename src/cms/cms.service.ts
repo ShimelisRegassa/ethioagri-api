@@ -472,11 +472,17 @@ export class CmsService {
   }
 
   async recordAdView(adId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(adId)) {
+      return { tracked: false };
+    }
     await this.db.query(`UPDATE advertisements SET view_count = view_count + 1 WHERE id = $1 AND status = 'PUBLISHED'`, [adId]);
     return { tracked: true };
   }
 
   async recordAdClick(adId: string) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(adId)) {
+      return { tracked: false };
+    }
     await this.db.query(`UPDATE advertisements SET click_count = click_count + 1 WHERE id = $1 AND status = 'PUBLISHED'`, [adId]);
     return { tracked: true };
   }

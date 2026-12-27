@@ -54,11 +54,11 @@ export class UploadsController {
     const file = await this.uploads.resolveAttachmentForRead(storedName, user);
     let bytes: Buffer;
     if (file.storageUrl) {
-      const upstream = await fetch(file.storageUrl);
-      if (!upstream.ok) {
+      const cloudBytes = await this.uploads.fetchCloudBytes(file.storageUrl, file.purpose, file.storedName);
+      if (!cloudBytes) {
         return res.status(404).json({ success: false, message: 'Cloud attachment not found' });
       }
-      bytes = Buffer.from(await upstream.arrayBuffer());
+      bytes = cloudBytes;
     } else {
       bytes = await fs.readFile(file.fullPath);
     }

@@ -171,17 +171,7 @@ export class UploadsService {
       reason: `${purpose} (${sig.mimeType}, ${file.buffer.length} bytes)`,
     });
 
-    const isPublicImage = [
-      'LISTING_PHOTO',
-      'INPUT_IMAGE',
-      'PROFILE_AVATAR',
-      'CAROUSEL_IMAGE',
-      'AD_BANNER',
-      'CONTENT_IMAGE',
-      'MACHINERY_IMAGE',
-      'VEHICLE_IMAGE',
-      'WAREHOUSE_IMAGE',
-    ].includes(purpose);
+    const isPublicImage = this.isPublicImagePurpose(purpose);
 
     return {
       ...res.rows[0],
@@ -429,6 +419,8 @@ export class UploadsService {
     return {
       fullPath,
       storageUrl: row.storage_url,
+      purpose: row.purpose,
+      storedName: safeName,
       mimeType: row.mime_type,
       originalName: row.original_name,
       isAttachmentDownload:
@@ -436,6 +428,53 @@ export class UploadsService {
         row.mime_type === 'application/msword' ||
         row.mime_type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     };
+  }
+
+  private isPublicImagePurpose(purpose: UploadPurpose): boolean {
+    return [
+      'LISTING_PHOTO',
+      'INPUT_IMAGE',
+      'PROFILE_AVATAR',
+      'CAROUSEL_IMAGE',
+      'AD_BANNER',
+      'CONTENT_IMAGE',
+      'MACHINERY_IMAGE',
+      'VEHICLE_IMAGE',
+      'WAREHOUSE_IMAGE',
+    ].includes(purpose);
+  }
+
+  async fetchCloudBytes(storageUrl: string, purpose: UploadPurpose, storedName: string): Promise<Buffer | null> {
+    if (this.isPublicImagePurpose(purpose)) {
+      const upstream = await fetch(storageUrl);
+      return upstream.ok ? Buffer.from(await upstream.arrayBuffer()) : null;
+    }
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim();
+    const apiKey = process.env.CLOUDINARY_API_KEY?.trim();
+    const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim();
+    if (!cloudName || !apiKey || !apiSecret) {
+      const upstream = await fetch(storageUrl);
+      return upstream.ok ? Buffer.from(await upstream.arrayBuffer()) : null;
+    }
+    const ext = path.extname(storedName).replace(/^\./, '') || 'bin';
+    const publicId = `ethioagri/${purpose.toLowerCase()}/${storedName.replace(/\.[^.]+$/, '')}`;
+    const resourceType = ['pdf', 'doc', 'docx'].includes(ext.toLowerCase()) ? 'raw' : 'image';
+    const timestamp = Math.floor(Date.now() / 1000).toString();
+    const sigBase = `attachment=false&format=${ext}&public_id=${publicId}&timestamp=${timestamp}&type=authenticated${apiSecret}`;
+    const signature = crypto.createHash('sha1').update(sigBase).digest('hex');
+    const qs = new URLSearchParams({
+      api_key: apiKey,
+      attachment: 'false',
+      format: ext,
+      public_id: publicId,
+      signature,
+      timestamp,
+      type: 'authenticated',
+    });
+    const upstream = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/download?${qs.toString()}`);
+    if (upstream.ok) return Buffer.from(await upstream.arrayBuffer());
+    const fallback = await fetch(storageUrl);
+    return fallback.ok ? Buffer.from(await fallback.arrayBuffer()) : null;
   }
 
   private async uploadToCloudinaryIfConfigured(
@@ -452,7 +491,10 @@ export class UploadsService {
     const timestamp = Math.floor(Date.now() / 1000).toString();
     const folder = `ethioagri/${purpose.toLowerCase()}`;
     const publicId = storedName.replace(/\.[^.]+$/, '');
-    const sigBase = `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`;
+    const isPublic = this.isPublicImagePurpose(purpose);
+    const sigBase = isPublic
+      ? `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}${apiSecret}`
+      : `folder=${folder}&public_id=${publicId}&timestamp=${timestamp}&type=authenticated${apiSecret}`;
     const signature = crypto.createHash('sha1').update(sigBase).digest('hex');
 
     const form = new FormData();
@@ -461,6 +503,7 @@ export class UploadsService {
     form.append('timestamp', timestamp);
     form.append('folder', folder);
     form.append('public_id', publicId);
+    if (!isPublic) form.append('type', 'authenticated');
     form.append('signature', signature);
 
     const resp = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/auto/upload`, {

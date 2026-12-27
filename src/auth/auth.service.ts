@@ -630,6 +630,7 @@ export class AuthService {
     const nextHash = await bcrypt.hash(newPassword, 10);
     await this.db.transaction(async (tx) => {
       await tx.query(`UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2`, [nextHash, userId]);
+      await tx.query(`UPDATE refresh_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, [userId]);
       await this.audit.log(
         { actorId: userId, action: 'PASSWORD_CHANGED', targetType: 'USER', targetId: userId },
         tx,

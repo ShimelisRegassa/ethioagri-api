@@ -142,8 +142,10 @@ export class MarketplaceService {
     page?: string;
     limit?: string;
   }) {
-    const page = Math.max(1, Number(query.page || 1));
-    const limit = Math.min(50, Math.max(1, Number(query.limit || 20)));
+    const rawPage = Number(query.page);
+    const rawLimit = Number(query.limit);
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
+    const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(1, Math.trunc(rawLimit))) : 20;
     const offset = (page - 1) * limit;
 
     const conditions: string[] = [
@@ -237,6 +239,9 @@ export class MarketplaceService {
   }
 
   async getListingById(listingId: string, viewer?: AuthUser) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(listingId)) {
+      throw new ApiDomainError('PRODUCT_NOT_FOUND', 'Listing not found', HttpStatus.NOT_FOUND);
+    }
     const res = await this.db.query<{
       id: string;
       farmer_id: string;
@@ -538,8 +543,12 @@ export class MarketplaceService {
     }
 
     // Farmer response actions (or buyer accepting a farmer counter)
-    if (d.action === 'ACCEPT' && offer.status === 'COUNTERED' && isBuyer) {
-      // Buyer accepts farmer counter-offer
+    if (offer.status === 'COUNTERED') {
+      if (d.action === 'ACCEPT' && isBuyer) {
+        // Buyer accepts farmer counter-offer
+      } else {
+        throw new ApiDomainError('FORBIDDEN', 'Only the buyer can accept a countered offer', HttpStatus.FORBIDDEN);
+      }
     } else if (!isFarmer && !isAdmin) {
       throw new ApiDomainError('FORBIDDEN', 'Only the listing farmer can accept, reject, or counter this offer', HttpStatus.FORBIDDEN);
     }

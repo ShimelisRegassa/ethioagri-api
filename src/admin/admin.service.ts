@@ -211,6 +211,9 @@ export class AdminService {
     if (res.rowCount === 0) {
       throw new ApiDomainError('ROLE_NOT_FOUND', 'Active role assignment not found', HttpStatus.NOT_FOUND);
     }
+    if (['SUPER_ADMIN', 'ADMIN'].includes(res.rows[0].name) && !isSuperAdminUser(admin)) {
+      throw new ApiDomainError('FORBIDDEN', 'Only Super Admin can revoke Super Admin or Admin roles', HttpStatus.FORBIDDEN);
+    }
 
     await this.db.transaction(async (tx) => {
       await tx.query(
@@ -1203,10 +1206,10 @@ export class AdminService {
       allow('ads.manage') || allow('cms.manage')
         ? this.db.query(`SELECT status AS label, COUNT(*)::int AS count, COALESCE(SUM(view_count),0)::int AS views, COALESCE(SUM(click_count),0)::int AS clicks FROM advertisements GROUP BY status`)
         : Promise.resolve({ rows: [] }),
-      allow('regional.coordinate') || isSuper
+      allow('regional.coordinate') || allow('reports.view') || isSuper
         ? this.db.query(`SELECT COUNT(*)::int AS farms_total, (SELECT COUNT(*)::int FROM consultations) AS consultations_total FROM farms WHERE is_archived = FALSE`)
         : Promise.resolve({ rows: [{ farms_total: 0, consultations_total: 0 }] }),
-      allow('content.manage') || isSuper
+      allow('content.manage') || allow('reports.view') || isSuper
         ? this.db.query(`SELECT COUNT(*)::int AS questions_total, (SELECT COUNT(*)::int FROM public_answers) AS answers_total FROM public_questions`)
         : Promise.resolve({ rows: [{ questions_total: 0, answers_total: 0 }] }),
     ]);
@@ -1236,7 +1239,7 @@ export class AdminService {
     const isSuper = isSuperAdminUser(admin);
     const perms = new Set(admin.permissions ?? []);
     const requirePerm = (p: string) => {
-      if (!isSuper && !perms.has(p)) {
+      if (!isSuper && !perms.has(p) && !perms.has('reports.view')) {
         throw new ApiDomainError('FORBIDDEN', `Missing permission to export ${key}`, HttpStatus.FORBIDDEN);
       }
     };
