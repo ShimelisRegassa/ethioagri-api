@@ -5,7 +5,9 @@ import { ETHIOPIA_ADMIN_HIERARCHY } from './ethiopia-locations.data';
 export async function seedSyntheticData(db: DbService): Promise<{ seeded: boolean }> {
   await db.init();
 
-  const existing = await db.query<{ count: string }>('SELECT COUNT(*)::text AS count FROM users');
+  const existing = await db.query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM users WHERE email = 'abebe.farmer@example.et'`,
+  );
   if (Number(existing.rows[0]?.count ?? 0) > 0) {
     // Ensure demo stakeholder accounts default to Level 4 verification
     await db.query(
