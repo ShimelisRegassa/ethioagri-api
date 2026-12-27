@@ -99,7 +99,7 @@ async function bootstrap() {
 
   const db = app.get(DbService);
   await db.init();
-  if (process.env.NODE_ENV !== 'production') {
+  if (process.env.NODE_ENV !== 'production' || process.env.SEED_SYNTHETIC_DATA === 'true') {
     await seedSyntheticData(db);
   }
 
