@@ -2,7 +2,7 @@
 dist/
 .next/
 .data/
-uploads/
+/uploads/
 pgdata/
 coverage/
 
