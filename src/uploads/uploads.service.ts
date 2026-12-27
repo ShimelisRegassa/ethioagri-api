@@ -32,6 +32,7 @@ const ALLOWED_PURPOSES = [
   'MACHINERY_IMAGE',
   'VEHICLE_IMAGE',
   'WAREHOUSE_IMAGE',
+  'AI_DIAGNOSIS_IMAGE',
 ] as const;
 type UploadPurpose = (typeof ALLOWED_PURPOSES)[number];
 

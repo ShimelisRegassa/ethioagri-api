@@ -62,14 +62,41 @@ const ExpertProfileSchema = z.object({
   consultationFeeEtb: z.coerce.number().min(0).max(50000).optional().default(0),
 });
 
+const SUPPORTED_AI_CROPS = [
+  'TEFF',
+  'MAIZE',
+  'WHEAT',
+  'SORGHUM',
+  'COFFEE',
+  'HARICOT_BEAN',
+  'SESAME',
+  'POTATO',
+  'ONION',
+  'TOMATO',
+  'BARLEY',
+  'CHICKPEA',
+  'AVOCADO',
+  'BANANA',
+  'GENERAL',
+] as const;
+
 const AiAskSchema = z.object({
-  cropCode: z.string().trim().max(40).optional(),
+  cropCode: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(z.enum(SUPPORTED_AI_CROPS))
+    .optional(),
   question: z.string().trim().min(3).max(600),
   lang: z.enum(['en', 'om', 'am']).optional().default('en'),
 });
 
 const AiDiagnosisSchema = z.object({
-  cropCode: z.string().trim().min(2).max(40),
+  cropCode: z
+    .string()
+    .trim()
+    .transform((v) => v.toUpperCase())
+    .pipe(z.enum(SUPPORTED_AI_CROPS)),
   symptoms: z.string().trim().min(3).max(800),
   imageRef: z.string().trim().max(300).optional(),
 });
@@ -1125,24 +1152,67 @@ export class ServicesService {
     }
     const q = parsed.data.question.toLowerCase();
     const crop = (parsed.data.cropCode || 'GENERAL').toUpperCase();
+    const lang = parsed.data.lang || 'en';
+
+    const isAgriTopic =
+      /(crop|farm|seed|plant|harvest|yield|teff|wheat|maize|corn|coffee|tomato|onion|potato|sorghum|sesame|bean|barley|fertilizer|dap|urea|npsb|compost|lime|soil|ph|water|irrigat|rain|drought|rust|blight|pest|worm|insect|fung|rot|rotat|legume|intercrop|livestock|cattle|poultry|storage|warehouse|market|price|xaaf|qonna|midhaan|biqilt|sanyii|xaa|bishaan|jallisi|biyyoo|nooraa|dhukkub|wagaa|marsaa|ግብርና|ሰብል|ጤፍ|ስንዴ|በቆሎ|ቲማቲም|ሽንኩርት|ዘር|ማዳበሪያ|አፈር|ኖራ|ውሃ|መስኖ|በሽታ|ዋግ|ተባይ|ማፈራረቅ)/i.test(
+        q,
+      );
 
     let guidanceKey = 'ai.guidance.general';
-    if (q.includes('fertilizer') || q.includes('dap') || q.includes('urea') || q.includes('xaa') || q.includes('ማዳበሪያ')) {
+    let confidenceLevel: 'LOW' | 'MODERATE' = 'MODERATE';
+    let recommendExpertEscalation = false;
+
+    if (!isAgriTopic) {
+      guidanceKey = 'ai.guidance.off_topic';
+      confidenceLevel = 'LOW';
+    } else if (/(fertilizer|dap|urea|npsb|compost|nutrient|xaa|ማዳበሪያ|ዩሪያ|ኮምፖስት)/i.test(q)) {
       guidanceKey = 'ai.guidance.fertilizer';
-    } else if (q.includes('rust') || q.includes('blight') || q.includes('pest') || q.includes('worm') || q.includes('dhukkub') || q.includes('በሽታ')) {
+    } else if (/(rust|blight|pest|worm|insect|disease|fung|spot|dhukkub|wagaa|በሽታ|ዋግ|ተባይ)/i.test(q)) {
       guidanceKey = 'ai.guidance.pest';
-    } else if (q.includes('water') || q.includes('irrigat') || q.includes('rain') || q.includes('bishaan') || q.includes('መስኖ')) {
+      recommendExpertEscalation = true;
+    } else if (/(water|irrigat|rain|moisture|drought|bishaan|jallisi|መስኖ|ውሃ|እርጥበት)/i.test(q)) {
       guidanceKey = 'ai.guidance.irrigation';
-    } else if (q.includes('soil') || q.includes('ph') || q.includes('biyyoo') || q.includes('አፈር')) {
+    } else if (/(soil|ph|acid|lime|vertisol|clay|biyyoo|nooraa|አፈር|ኖራ|አሲድ)/i.test(q)) {
       guidanceKey = 'ai.guidance.soil';
+    } else if (/(rotat|legume|intercrop|fallow|marsaa|ማፈራረቅ)/i.test(q)) {
+      guidanceKey = 'ai.guidance.rotation';
+    }
+
+    let answerText: string | undefined;
+    const geminiKey = process.env.GEMINI_API_KEY?.trim();
+    if (geminiKey && isAgriTopic) {
+      try {
+        const langName = lang === 'am' ? 'Amharic' : lang === 'om' ? 'Afaan Oromoo' : 'English';
+        const prompt = `You are EthioAgri AI Advisor for Ethiopian farmers. Reply concisely in ${langName} (max 4 sentences) about crop "${crop}". Question: "${parsed.data.question}". Include practical Ethiopian agronomic steps and state uncertainty; remind them to confirm chemical treatments with a certified agricultural consultant.`;
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] }),
+            signal: AbortSignal.timeout(10000),
+          },
+        );
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+          if (text) answerText = text;
+        }
+      } catch {
+        // Fallback to deterministic guidanceKey
+      }
     }
 
     return {
       cropCode: crop,
       guidanceKey,
-      confidenceLevel: 'MODERATE',
+      ...(answerText ? { answerText } : {}),
+      confidenceLevel,
       disclaimerKey: 'ai.disclaimer',
-      recommendExpertEscalation: guidanceKey === 'ai.guidance.pest',
+      recommendExpertEscalation,
     };
   }
 
