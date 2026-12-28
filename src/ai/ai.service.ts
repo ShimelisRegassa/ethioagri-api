@@ -394,6 +394,8 @@ export class AiService {
         0,
         'ERROR',
       );
+      const errDetail = err instanceof Error ? err.message : 'Unknown upstream failure';
+      console.error(`[EthioAgri AI] Upstream failure (${cfg.provider}/${cfg.model}):`, errDetail);
       const isTimeout =
         err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
       throw new ApiDomainError(
@@ -471,70 +473,107 @@ export class AiService {
     temperature: number;
     maxTokens: number;
   }): Promise<string> {
-    const stream = Boolean(opts.onDelta);
-    const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      opts.model,
-    )}:${endpoint}`;
+    const modelsToTry =
+      opts.model === 'gemini-2.5-flash'
+        ? ['gemini-2.5-flash', 'gemini-2.0-flash']
+        : [opts.model];
 
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': opts.apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: opts.systemPrompt }],
-        },
-        contents: opts.messages.map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        })),
-        generationConfig: {
-          temperature: opts.temperature,
-          maxOutputTokens: opts.maxTokens,
-        },
-      }),
-      signal: AbortSignal.timeout(30000),
-    });
+    let lastErr: Error | null = null;
+    for (let idx = 0; idx < modelsToTry.length; idx++) {
+      const model = modelsToTry[idx];
+      const stream = Boolean(opts.onDelta);
+      const endpoint = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        model,
+      )}:${endpoint}`;
 
-    if (!resp.ok) {
-      if (resp.status === 429) {
-        throw new ApiDomainError(
-          'AI_RATE_LIMIT_EXCEEDED',
-          'AI provider rate limit reached. Please wait briefly and try again.',
-          HttpStatus.TOO_MANY_REQUESTS,
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': opts.apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: opts.systemPrompt }],
+          },
+          contents: opts.messages.map((m) => ({
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts: [{ text: m.content }],
+          })),
+          generationConfig: {
+            temperature: opts.temperature,
+            maxOutputTokens: opts.maxTokens,
+          },
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+
+      if (!resp.ok) {
+        const rawErr = await resp.text().catch(() => '');
+        let googleMsg = '';
+        try {
+          const parsed = JSON.parse(rawErr) as { error?: { message?: string } };
+          googleMsg = parsed.error?.message || '';
+        } catch {
+          googleMsg = rawErr.slice(0, 200);
+        }
+
+        if (resp.status === 429) {
+          throw new ApiDomainError(
+            'AI_RATE_LIMIT_EXCEEDED',
+            'AI provider rate limit reached. Please wait briefly and try again.',
+            HttpStatus.TOO_MANY_REQUESTS,
+          );
+        }
+        if (resp.status === 404 && idx < modelsToTry.length - 1) {
+          console.warn(`[EthioAgri AI] Model ${model} returned 404, falling back to ${modelsToTry[idx + 1]}`);
+          lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
+          continue;
+        }
+        if (
+          resp.status === 401 ||
+          resp.status === 403 ||
+          (resp.status === 400 && /api key|auth|permission/i.test(googleMsg))
+        ) {
+          console.error(`[EthioAgri AI] Gemini auth error (${resp.status}):`, googleMsg);
+          throw new ApiDomainError(
+            'AI_AUTH_ERROR',
+            'The configured Gemini API key was rejected or lacks Generative Language API access.',
+            HttpStatus.BAD_GATEWAY,
+          );
+        }
+        throw new Error(`Gemini HTTP ${resp.status}${googleMsg ? `: ${googleMsg}` : ''}`);
+      }
+
+      if (!stream || !resp.body) {
+        const json = (await resp.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        return (
+          json.candidates?.[0]?.content?.parts
+            ?.map((p) => p.text || '')
+            .join('') || ''
         );
       }
-      throw new Error(`Gemini HTTP ${resp.status}`);
-    }
 
-    if (!stream || !resp.body) {
-      const json = (await resp.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      return (
-        json.candidates?.[0]?.content?.parts
-          ?.map((p) => p.text || '')
-          .join('') || ''
+      return this.consumeSseStream(
+        resp.body,
+        (payload) => {
+          const parsed = JSON.parse(payload) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          const text =
+            parsed.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || '')
+              .join('') || '';
+          return text || null;
+        },
+        opts.onDelta!,
       );
     }
 
-    return this.consumeSseStream(
-      resp.body,
-      (payload) => {
-        const parsed = JSON.parse(payload) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        const text =
-          parsed.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || '')
-            .join('') || '';
-        return text || null;
-      },
-      opts.onDelta!,
-    );
+    throw lastErr || new Error('Gemini request failed');
   }
 
   private async consumeSseStream(
