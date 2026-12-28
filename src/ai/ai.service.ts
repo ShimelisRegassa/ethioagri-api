@@ -503,14 +503,19 @@ export class AiService {
       new Set([
         opts.model,
         'gemini-flash-lite-latest',
-        'gemini-flash-latest',
         'gemini-2.5-flash-lite',
+        'gemini-flash-latest',
+        'gemini-2.5-flash',
+        'gemini-2.0-flash',
+        'gemini-2.0-flash-lite',
       ]),
     );
     let attemptedDiscovery = false;
     const overallDeadline = Date.now() + 24000;
 
     let lastErr: Error | null = null;
+    let sawRateLimit = false;
+    let rateLimitMsg = '';
     for (let idx = 0; idx < modelsToTry.length; idx++) {
       const remainingMs = overallDeadline - Date.now();
       if (remainingMs <= 2000) break;
@@ -520,7 +525,7 @@ export class AiService {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model,
       )}:${endpoint}`;
-      const timeoutMs = Math.min(remainingMs, idx < modelsToTry.length - 1 ? 9000 : 15000);
+      const timeoutMs = Math.min(remainingMs, idx < modelsToTry.length - 1 ? 7500 : 12000);
       let streamedChars = 0;
 
       try {
@@ -557,11 +562,21 @@ export class AiService {
           }
 
           if (resp.status === 429) {
-            throw new ApiDomainError(
-              'AI_RATE_LIMIT_EXCEEDED',
-              'AI provider rate limit reached. Please wait briefly and try again.',
-              HttpStatus.TOO_MANY_REQUESTS,
-            );
+            sawRateLimit = true;
+            rateLimitMsg = googleMsg || 'Rate limit / quota exceeded';
+            lastErr = new Error(`Gemini HTTP 429: ${rateLimitMsg}`);
+            if (idx === modelsToTry.length - 1 && !attemptedDiscovery) {
+              attemptedDiscovery = true;
+              const discovered = await this.discoverActiveGeminiModel(opts.apiKey, modelsToTry);
+              if (discovered && !modelsToTry.includes(discovered)) {
+                modelsToTry.push(discovered);
+              }
+            }
+            if (idx < modelsToTry.length - 1) {
+              console.warn(`[EthioAgri AI] Model ${model} rate-limited (429), trying ${modelsToTry[idx + 1]}`);
+              continue;
+            }
+            break;
           }
           if (
             resp.status === 401 ||
@@ -646,6 +661,14 @@ export class AiService {
         }
         throw innerErr;
       }
+    }
+
+    if (sawRateLimit && (!lastErr || lastErr.message.startsWith('Gemini HTTP 429'))) {
+      throw new ApiDomainError(
+        'AI_RATE_LIMIT_EXCEEDED',
+        `AI provider quota/rate limit reached (${(rateLimitMsg || 'HTTP 429').slice(0, 180)}). Please wait briefly or check your Gemini API quota.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
     }
 
     throw lastErr || new Error('Gemini request failed');
