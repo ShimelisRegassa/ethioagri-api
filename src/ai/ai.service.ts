@@ -530,65 +530,118 @@ export class AiService {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
         model,
       )}:${endpoint}`;
+      const timeoutMs = idx < modelsToTry.length - 1 ? 12000 : 25000;
+      let streamedChars = 0;
 
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': opts.apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: opts.systemPrompt }],
+      try {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': opts.apiKey,
           },
-          contents: opts.messages.map((m) => ({
-            role: m.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: m.content }],
-          })),
-          generationConfig: {
-            temperature: opts.temperature,
-            maxOutputTokens: opts.maxTokens,
-          },
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [{ text: opts.systemPrompt }],
+            },
+            contents: opts.messages.map((m) => ({
+              role: m.role === 'assistant' ? 'model' : 'user',
+              parts: [{ text: m.content }],
+            })),
+            generationConfig: {
+              temperature: opts.temperature,
+              maxOutputTokens: opts.maxTokens,
+            },
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
 
-      if (!resp.ok) {
-        const rawErr = await resp.text().catch(() => '');
-        let googleMsg = '';
-        try {
-          const parsed = JSON.parse(rawErr) as { error?: { message?: string } };
-          googleMsg = parsed.error?.message || '';
-        } catch {
-          googleMsg = rawErr.slice(0, 200);
+        if (!resp.ok) {
+          const rawErr = await resp.text().catch(() => '');
+          let googleMsg = '';
+          try {
+            const parsed = JSON.parse(rawErr) as { error?: { message?: string } };
+            googleMsg = parsed.error?.message || '';
+          } catch {
+            googleMsg = rawErr.slice(0, 200);
+          }
+
+          if (resp.status === 429) {
+            throw new ApiDomainError(
+              'AI_RATE_LIMIT_EXCEEDED',
+              'AI provider rate limit reached. Please wait briefly and try again.',
+              HttpStatus.TOO_MANY_REQUESTS,
+            );
+          }
+          if (
+            resp.status === 401 ||
+            resp.status === 403 ||
+            (resp.status === 400 && /api key|auth|permission/i.test(googleMsg))
+          ) {
+            console.error(`[EthioAgri AI] Gemini auth error (${resp.status}):`, googleMsg);
+            throw new ApiDomainError(
+              'AI_AUTH_ERROR',
+              `The configured Gemini API key was rejected (${resp.status}: ${googleMsg || 'unauthorized'}).`,
+              HttpStatus.BAD_GATEWAY,
+            );
+          }
+          const isModelUnsupported =
+            resp.status === 404 ||
+            (resp.status === 400 && /model|not found|not supported|deprecated/i.test(googleMsg));
+          const isTransientCapacity =
+            resp.status === 500 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+          if (isModelUnsupported || isTransientCapacity) {
+            lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
+            if (idx === modelsToTry.length - 1 && !attemptedDiscovery) {
+              attemptedDiscovery = true;
+              const discovered = await this.discoverActiveGeminiModel(opts.apiKey, modelsToTry);
+              if (discovered && !modelsToTry.includes(discovered)) {
+                modelsToTry.push(discovered);
+              }
+            }
+            if (idx < modelsToTry.length - 1) {
+              console.warn(`[EthioAgri AI] Model ${model} failed (${resp.status}), trying ${modelsToTry[idx + 1]}`);
+              continue;
+            }
+          }
+          throw new Error(`Gemini HTTP ${resp.status}${googleMsg ? `: ${googleMsg}` : ''}`);
         }
 
-        if (resp.status === 429) {
-          throw new ApiDomainError(
-            'AI_RATE_LIMIT_EXCEEDED',
-            'AI provider rate limit reached. Please wait briefly and try again.',
-            HttpStatus.TOO_MANY_REQUESTS,
+        if (!stream || !resp.body) {
+          const json = (await resp.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          };
+          return (
+            json.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || '')
+              .join('') || ''
           );
         }
-        if (
-          resp.status === 401 ||
-          resp.status === 403 ||
-          (resp.status === 400 && /api key|auth|permission/i.test(googleMsg))
-        ) {
-          console.error(`[EthioAgri AI] Gemini auth error (${resp.status}):`, googleMsg);
-          throw new ApiDomainError(
-            'AI_AUTH_ERROR',
-            `The configured Gemini API key was rejected (${resp.status}: ${googleMsg || 'unauthorized'}).`,
-            HttpStatus.BAD_GATEWAY,
-          );
-        }
-        const isModelUnsupported =
-          resp.status === 404 ||
-          (resp.status === 400 && /model|not found|not supported|deprecated/i.test(googleMsg));
-        const isTransientCapacity =
-          resp.status === 500 || resp.status === 502 || resp.status === 503 || resp.status === 504;
-        if (isModelUnsupported || isTransientCapacity) {
-          lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
+
+        return await this.consumeSseStream(
+          resp.body,
+          (payload) => {
+            const parsed = JSON.parse(payload) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            };
+            const text =
+              parsed.candidates?.[0]?.content?.parts
+                ?.map((p) => p.text || '')
+                .join('') || '';
+            return text || null;
+          },
+          (chunk) => {
+            streamedChars += chunk.length;
+            opts.onDelta!(chunk);
+          },
+        );
+      } catch (innerErr) {
+        if (innerErr instanceof ApiDomainError) throw innerErr;
+        const isTimeout =
+          innerErr instanceof Error &&
+          (innerErr.name === 'TimeoutError' || innerErr.name === 'AbortError');
+        if (isTimeout && streamedChars === 0) {
+          lastErr = innerErr as Error;
           if (idx === modelsToTry.length - 1 && !attemptedDiscovery) {
             attemptedDiscovery = true;
             const discovered = await this.discoverActiveGeminiModel(opts.apiKey, modelsToTry);
@@ -597,38 +650,12 @@ export class AiService {
             }
           }
           if (idx < modelsToTry.length - 1) {
-            console.warn(`[EthioAgri AI] Model ${model} failed (${resp.status}), trying ${modelsToTry[idx + 1]}`);
+            console.warn(`[EthioAgri AI] Model ${model} timed out after ${timeoutMs}ms, trying ${modelsToTry[idx + 1]}`);
             continue;
           }
         }
-        throw new Error(`Gemini HTTP ${resp.status}${googleMsg ? `: ${googleMsg}` : ''}`);
+        throw innerErr;
       }
-
-      if (!stream || !resp.body) {
-        const json = (await resp.json()) as {
-          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-        };
-        return (
-          json.candidates?.[0]?.content?.parts
-            ?.map((p) => p.text || '')
-            .join('') || ''
-        );
-      }
-
-      return this.consumeSseStream(
-        resp.body,
-        (payload) => {
-          const parsed = JSON.parse(payload) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-          };
-          const text =
-            parsed.candidates?.[0]?.content?.parts
-              ?.map((p) => p.text || '')
-              .join('') || '';
-          return text || null;
-        },
-        opts.onDelta!,
-      );
     }
 
     throw lastErr || new Error('Gemini request failed');
