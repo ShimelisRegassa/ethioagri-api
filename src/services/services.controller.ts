@@ -166,18 +166,6 @@ export class ServicesController {
     return ok(await this.services.getWeatherForecast(region), 'Weather forecast retrieved');
   }
 
-  @Public()
-  @Post('ai/ask')
-  async aiAsk(@Body() body: unknown) {
-    return ok(await this.services.aiAsk(body), 'Advisory response generated');
-  }
-
-  @Public()
-  @Post('ai/crop-diagnosis')
-  async aiDiagnosis(@CurrentUser() user: AuthUser | undefined, @Body() body: unknown) {
-    return ok(await this.services.aiCropDiagnosis(user, body), 'Preliminary crop guidance generated');
-  }
-
   @ApiBearerAuth()
   @Get('notifications')
   async notifications(

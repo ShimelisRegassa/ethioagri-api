@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { AdminController } from './admin/admin.controller';
 import { AdminService } from './admin/admin.service';
+import { AiController } from './ai/ai.controller';
+import { AiService } from './ai/ai.service';
 import { CooperativesController } from './cooperatives/cooperatives.controller';
 import { CooperativesService } from './cooperatives/cooperatives.service';
 import { AuditService } from './audit/audit.service';
@@ -44,6 +46,7 @@ import { UploadsService } from './uploads/uploads.service';
     DeliveryController,
     RecruitmentController,
     AdminController,
+    AiController,
     UploadsController,
     CooperativesController,
     CmsController,
@@ -61,6 +64,7 @@ import { UploadsService } from './uploads/uploads.service';
     DeliveryService,
     RecruitmentService,
     AdminService,
+    AiService,
     UploadsService,
     CooperativesService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },

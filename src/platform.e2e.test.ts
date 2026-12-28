@@ -5,6 +5,8 @@ import { NestFactory } from '@nestjs/core';
 import cookieParser from 'cookie-parser';
 import { AdminService } from './admin/admin.service';
 import { AdminController } from './admin/admin.controller';
+import { AiController } from './ai/ai.controller';
+import { AiService } from './ai/ai.service';
 import { AuditService } from './audit/audit.service';
 import { CmsController } from './cms/cms.controller';
 import { CmsService } from './cms/cms.service';
@@ -51,6 +53,7 @@ import { Module } from '@nestjs/common';
     DeliveryController,
     RecruitmentController,
     AdminController,
+    AiController,
     UploadsController,
     CooperativesController,
     CmsController,
@@ -68,6 +71,7 @@ import { Module } from '@nestjs/common';
     DeliveryService,
     RecruitmentService,
     AdminService,
+    AiService,
     UploadsService,
     CooperativesService,
     { provide: APP_GUARD, useClass: JwtAuthGuard },
