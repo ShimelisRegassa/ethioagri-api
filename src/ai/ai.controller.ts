@@ -76,8 +76,14 @@ export class AiController {
   @Public()
   @HttpCode(HttpStatus.OK)
   @Post('ask')
-  async ask(@CurrentUser() user: AuthUser | undefined, @Body() body: unknown) {
-    return ok(await this.ai.aiAsk(user, body), 'Advisory response generated');
+  async ask(
+    @CurrentUser() user: AuthUser | undefined,
+    @Body() body: unknown,
+    @Res() res: Response,
+  ) {
+    return this.handleStreamOrJson(body, res, 'Advisory response generated', (onDelta) =>
+      this.ai.aiAsk(user, body, onDelta),
+    );
   }
 
   @Public()
