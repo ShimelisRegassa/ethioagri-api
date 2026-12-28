@@ -468,7 +468,10 @@ export class AiService {
     }, opts.onDelta!);
   }
 
-  private async discoverActiveGeminiModel(apiKey: string): Promise<string | null> {
+  private async discoverActiveGeminiModel(
+    apiKey: string,
+    exclude: string[] = [],
+  ): Promise<string | null> {
     try {
       const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
         headers: { 'x-goog-api-key': apiKey },
@@ -478,17 +481,18 @@ export class AiService {
       const data = (await resp.json()) as {
         models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
       };
+      const excluded = new Set(exclude);
       const eligible = (data.models || [])
         .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
         .map((m) => (m.name || '').replace(/^models\//, ''))
-        .filter((name) => name.includes('gemini'));
+        .filter((name) => name.includes('gemini') && !excluded.has(name));
       const preferred =
         eligible.find((n) => n.includes('flash-latest')) ||
-        eligible.find((n) => n.includes('flash') && !n.includes('lite')) ||
+        eligible.find((n) => n.includes('flash-lite')) ||
         eligible.find((n) => n.includes('flash')) ||
         eligible[0] ||
         null;
-      if (preferred) {
+      if (preferred && exclude.length === 0) {
         this.discoveredGeminiModel = preferred;
       }
       return preferred;
@@ -507,7 +511,14 @@ export class AiService {
     maxTokens: number;
   }): Promise<string> {
     const modelsToTry = Array.from(
-      new Set([opts.model, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']),
+      new Set([
+        opts.model,
+        'gemini-flash-latest',
+        'gemini-flash-lite-latest',
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-lite',
+        'gemini-2.0-flash',
+      ]),
     );
     let attemptedDiscovery = false;
 
@@ -574,17 +585,19 @@ export class AiService {
         const isModelUnsupported =
           resp.status === 404 ||
           (resp.status === 400 && /model|not found|not supported|deprecated/i.test(googleMsg));
-        if (isModelUnsupported) {
+        const isTransientCapacity =
+          resp.status === 500 || resp.status === 502 || resp.status === 503 || resp.status === 504;
+        if (isModelUnsupported || isTransientCapacity) {
           lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
           if (idx === modelsToTry.length - 1 && !attemptedDiscovery) {
             attemptedDiscovery = true;
-            const discovered = await this.discoverActiveGeminiModel(opts.apiKey);
+            const discovered = await this.discoverActiveGeminiModel(opts.apiKey, modelsToTry);
             if (discovered && !modelsToTry.includes(discovered)) {
               modelsToTry.push(discovered);
             }
           }
           if (idx < modelsToTry.length - 1) {
-            console.warn(`[EthioAgri AI] Model ${model} unsupported (${resp.status}), trying ${modelsToTry[idx + 1]}`);
+            console.warn(`[EthioAgri AI] Model ${model} failed (${resp.status}), trying ${modelsToTry[idx + 1]}`);
             continue;
           }
         }
