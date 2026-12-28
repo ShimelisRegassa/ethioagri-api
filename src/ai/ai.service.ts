@@ -164,6 +164,8 @@ interface LlmMessage {
 
 @Injectable()
 export class AiService {
+  private discoveredGeminiModel: string | null = null;
+
   constructor(
     @Inject(DbService) private readonly db: DbService,
     @Inject(FarmersService) private readonly farmers: FarmersService,
@@ -181,7 +183,8 @@ export class AiService {
     const geminiKey =
       process.env.GEMINI_API_KEY?.trim() || process.env.GOOGLE_API_KEY?.trim() || null;
     const openaiModel = process.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini';
-    const geminiModel = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash';
+    const geminiModel =
+      process.env.GEMINI_MODEL?.trim() || this.discoveredGeminiModel || 'gemini-flash-latest';
 
     if (preferred === 'openai') {
       return openaiKey
@@ -394,15 +397,16 @@ export class AiService {
         0,
         'ERROR',
       );
-      const errDetail = err instanceof Error ? err.message : 'Unknown upstream failure';
-      console.error(`[EthioAgri AI] Upstream failure (${cfg.provider}/${cfg.model}):`, errDetail);
+      const rawDetail = err instanceof Error ? err.message : 'Unknown upstream failure';
+      const safeDetail = cfg.apiKey ? rawDetail.replaceAll(cfg.apiKey, '[REDACTED]') : rawDetail;
+      console.error(`[EthioAgri AI] Upstream failure (${cfg.provider}/${cfg.model}):`, safeDetail);
       const isTimeout =
         err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
       throw new ApiDomainError(
         isTimeout ? 'AI_TIMEOUT' : 'AI_UPSTREAM_ERROR',
         isTimeout
           ? 'The AI advisor took too long to respond. Please retry or shorten your question.'
-          : 'The AI advisor is temporarily unavailable. Please try again in a moment.',
+          : `The AI provider returned an error (${safeDetail.slice(0, 180)}). Please check your API configuration or retry.`,
         HttpStatus.BAD_GATEWAY,
       );
     }
@@ -464,6 +468,35 @@ export class AiService {
     }, opts.onDelta!);
   }
 
+  private async discoverActiveGeminiModel(apiKey: string): Promise<string | null> {
+    try {
+      const resp = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const eligible = (data.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map((m) => (m.name || '').replace(/^models\//, ''))
+        .filter((name) => name.includes('gemini'));
+      const preferred =
+        eligible.find((n) => n.includes('flash-latest')) ||
+        eligible.find((n) => n.includes('flash') && !n.includes('lite')) ||
+        eligible.find((n) => n.includes('flash')) ||
+        eligible[0] ||
+        null;
+      if (preferred) {
+        this.discoveredGeminiModel = preferred;
+      }
+      return preferred;
+    } catch {
+      return null;
+    }
+  }
+
   private async callGemini(opts: {
     apiKey: string;
     model: string;
@@ -473,10 +506,10 @@ export class AiService {
     temperature: number;
     maxTokens: number;
   }): Promise<string> {
-    const modelsToTry =
-      opts.model === 'gemini-2.5-flash'
-        ? ['gemini-2.5-flash', 'gemini-2.0-flash']
-        : [opts.model];
+    const modelsToTry = Array.from(
+      new Set([opts.model, 'gemini-flash-latest', 'gemini-2.5-flash', 'gemini-2.0-flash']),
+    );
+    let attemptedDiscovery = false;
 
     let lastErr: Error | null = null;
     for (let idx = 0; idx < modelsToTry.length; idx++) {
@@ -526,11 +559,6 @@ export class AiService {
             HttpStatus.TOO_MANY_REQUESTS,
           );
         }
-        if (resp.status === 404 && idx < modelsToTry.length - 1) {
-          console.warn(`[EthioAgri AI] Model ${model} returned 404, falling back to ${modelsToTry[idx + 1]}`);
-          lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
-          continue;
-        }
         if (
           resp.status === 401 ||
           resp.status === 403 ||
@@ -539,9 +567,26 @@ export class AiService {
           console.error(`[EthioAgri AI] Gemini auth error (${resp.status}):`, googleMsg);
           throw new ApiDomainError(
             'AI_AUTH_ERROR',
-            'The configured Gemini API key was rejected or lacks Generative Language API access.',
+            `The configured Gemini API key was rejected (${resp.status}: ${googleMsg || 'unauthorized'}).`,
             HttpStatus.BAD_GATEWAY,
           );
+        }
+        const isModelUnsupported =
+          resp.status === 404 ||
+          (resp.status === 400 && /model|not found|not supported|deprecated/i.test(googleMsg));
+        if (isModelUnsupported) {
+          lastErr = new Error(`Gemini HTTP ${resp.status}: ${googleMsg}`);
+          if (idx === modelsToTry.length - 1 && !attemptedDiscovery) {
+            attemptedDiscovery = true;
+            const discovered = await this.discoverActiveGeminiModel(opts.apiKey);
+            if (discovered && !modelsToTry.includes(discovered)) {
+              modelsToTry.push(discovered);
+            }
+          }
+          if (idx < modelsToTry.length - 1) {
+            console.warn(`[EthioAgri AI] Model ${model} unsupported (${resp.status}), trying ${modelsToTry[idx + 1]}`);
+            continue;
+          }
         }
         throw new Error(`Gemini HTTP ${resp.status}${googleMsg ? `: ${googleMsg}` : ''}`);
       }
