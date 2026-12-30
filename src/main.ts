@@ -70,6 +70,16 @@ async function bootstrap() {
   );
 
   app.use(
+    '/api/v1/support',
+    rateLimit({
+      windowMs: 60 * 1000,
+      max: 20,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }),
+  );
+
+  app.use(
     ['/api/v1/orders', '/api/v1/deliveries', '/api/v1/complaints', '/api/v1/careers'],
     rateLimit({
       windowMs: 60 * 1000,

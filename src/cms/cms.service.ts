@@ -83,7 +83,7 @@ export class CmsService {
       this.db.query(`UPDATE advertisements SET status = 'EXPIRED', updated_at = NOW() WHERE status IN ('APPROVED', 'PUBLISHED') AND expires_at < NOW()`),
     ]);
 
-    const [slides, content, consultants, cooperatives, ads] = await Promise.all([
+    const [slides, content, consultants, cooperatives, ads, listingCnt, marketCnt, expertCnt, coopCnt] = await Promise.all([
       this.db.query(
         `SELECT * FROM homepage_slides
          WHERE status = 'PUBLISHED'
@@ -120,6 +120,15 @@ export class CmsService {
            AND expires_at > NOW()
          ORDER BY created_at DESC LIMIT 8`,
       ),
+      this.db.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM listings WHERE status = 'ACTIVE'`),
+      this.db.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM market_prices`),
+      this.db.query<{ cnt: number }>(
+        `SELECT COUNT(*)::int AS cnt
+         FROM experts e
+         JOIN users u ON u.id = e.user_id
+         WHERE e.verification_status = 'VERIFIED' AND u.account_status = 'ACTIVE'`,
+      ),
+      this.db.query<{ cnt: number }>(`SELECT COUNT(*)::int AS cnt FROM cooperative_profiles`),
     ]);
 
     return {
@@ -130,6 +139,12 @@ export class CmsService {
       featuredConsultants: consultants.rows,
       featuredCooperatives: cooperatives.rows,
       advertisements: ads.rows,
+      stats: {
+        activeListingsCount: listingCnt.rows[0]?.cnt ?? 0,
+        trackedMarketsCount: marketCnt.rows[0]?.cnt ?? 0,
+        verifiedConsultantsCount: expertCnt.rows[0]?.cnt ?? 0,
+        cooperativesCount: coopCnt.rows[0]?.cnt ?? 0,
+      },
     };
   }
 

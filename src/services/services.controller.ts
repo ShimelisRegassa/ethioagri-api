@@ -316,6 +316,13 @@ export class ServicesController {
     return ok(await this.services.acceptPublicAnswer(user, id, answerId), 'Accepted answer recorded');
   }
 
+  // Public Support Contact Form (accessible without sign-in)
+  @Public()
+  @Post('support/contact')
+  async submitSupportContact(@CurrentUser() user: AuthUser | undefined, @Body() body: unknown) {
+    return ok(await this.services.submitPublicSupportContact(user, body), 'Support inquiry submitted');
+  }
+
   // Stakeholder Feedback (Separate from formal Complaints)
   @ApiBearerAuth()
   @Post('feedback')

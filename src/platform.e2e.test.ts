@@ -1894,6 +1894,20 @@ describe('Ethiopian Agriculture Platform API — Core Integration & Authorizatio
     expect(bundleAfter.body.data.slides.some((s: { id: string }) => s.id === slideId)).toBe(true);
     expect(bundleAfter.body.data.events.some((e: { id: string }) => e.id === evRes.body.data.id)).toBe(true);
     expect(bundleAfter.body.data.advertisements.some((a: { id: string }) => a.id === adId)).toBe(true);
+    expect(typeof bundleAfter.body.data.stats?.activeListingsCount).toBe('number');
+    expect(typeof bundleAfter.body.data.stats?.trackedMarketsCount).toBe('number');
+
+    const supContact = await req('/support/contact', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Guest Visitor',
+        contact: '+251911001122',
+        topic: 'VERIFICATION',
+        message: 'Need help reviewing my verification document upload.',
+      }),
+    });
+    expect(supContact.status).toBe(201);
+    expect(supContact.body.data.subject).toContain('VERIFICATION');
 
     expect((await req(`/ads/${adId}/view`, { method: 'POST' })).status).toBe(201);
     expect((await req(`/ads/${adId}/click`, { method: 'POST' })).status).toBe(201);

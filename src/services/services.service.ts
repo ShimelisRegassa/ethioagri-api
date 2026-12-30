@@ -1503,6 +1503,34 @@ export class ServicesService {
     return { accepted: true };
   }
 
+  async submitPublicSupportContact(user: AuthUser | undefined, input: unknown) {
+    const schema = z.object({
+      name: z.string().trim().min(2).max(100),
+      contact: z.string().trim().min(3).max(140),
+      topic: z.enum(['ACCOUNT', 'VERIFICATION', 'PAYMENT', 'MARKETPLACE', 'PARTNERSHIP', 'OTHER']).default('OTHER'),
+      message: z.string().trim().min(10).max(1200),
+    });
+    const parsed = schema.safeParse(input);
+    if (!parsed.success) {
+      throw new ApiDomainError('VALIDATION_ERROR', 'Please enter your name, phone or email, and a short message (min 10 chars).', HttpStatus.BAD_REQUEST);
+    }
+    const d = parsed.data;
+    const category =
+      d.topic === 'MARKETPLACE'
+        ? 'MARKETPLACE'
+        : d.topic === 'OTHER'
+          ? 'OTHER'
+          : 'PLATFORM';
+    const subject = `[Support · ${d.topic}] ${d.name}`.slice(0, 140);
+    const fullMessage = `From: ${d.name}\nContact: ${d.contact}\nTopic: ${d.topic}\n\n${d.message}`.slice(0, 1000);
+    const res = await this.db.query(
+      `INSERT INTO feedback_entries (user_id, category, rating, subject, message)
+       VALUES ($1, $2, 5, $3, $4) RETURNING id, category, subject, status, created_at`,
+      [user?.id ?? null, category, subject, fullMessage],
+    );
+    return res.rows[0];
+  }
+
   async submitFeedback(user: AuthUser, input: unknown) {
     const schema = z.object({
       category: z.enum(['PLATFORM', 'SERVICE', 'UX', 'MARKETPLACE', 'CONSULTATION', 'LOGISTICS', 'OTHER']).default('PLATFORM'),
