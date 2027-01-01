@@ -989,6 +989,14 @@ export class RecruitmentService {
         HttpStatus.BAD_REQUEST,
       );
     }
+    const salaryNum = Number(input.salaryEtb);
+    if (!Number.isFinite(salaryNum) || salaryNum <= 0) {
+      throw new ApiDomainError(
+        'VALIDATION_ERROR',
+        'Offering salary in ETB must be greater than 0',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
     const offer = await this.db.transaction(async (tx) => {
       const ins = await tx.query(
         `INSERT INTO employment_offers (application_id, offered_by, position_title, employment_type, salary_etb, status, notes)
@@ -999,7 +1007,7 @@ export class RecruitmentService {
           admin.id,
           (input.positionTitle || appRow.title).trim(),
           input.employmentType || appRow.employment_type || 'FULL_TIME',
-          input.salaryEtb ?? null,
+          salaryNum,
           input.notes || '',
         ],
       );
